@@ -1,0 +1,30 @@
+# Songger AI Services Python Dependencies
+# 安装: pip install -r requirements.txt
+
+# Demucs (人声分离)
+demucs>=4.0
+
+# GPT-SoVITS 依赖（精简版，完整列表参见 GPT-SoVITS 官方）
+torch>=2.0.0
+torchaudio>=2.0.0
+numpy>=1.23
+scipy
+librosa
+soundfile
+fastapi
+uvicorn
+pydantic
+
+# RVC 依赖
+torch>=2.0.0
+numpy
+scipy
+librosa
+soundfile
+faiss-cpu
+fairseq
+ffmpeg-python
+
+# 通用
+requests
+tqdm

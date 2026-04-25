@@ -1,0 +1,9 @@
+[submodule "electron/bridge/deps/portaudio"]
+	path = electron/bridge/deps/portaudio
+	url = https://github.com/PortAudio/portaudio.git
+[submodule "electron/bridge/deps/aubio"]
+	path = electron/bridge/deps/aubio
+	url = https://github.com/aubio/aubio.git
+[submodule "electron/bridge/deps/rubberband"]
+	path = electron/bridge/deps/rubberband
+	url = https://github.com/breakfastquay/rubberband.git
