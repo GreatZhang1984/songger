@@ -63,7 +63,8 @@ export class ProjectManager {
     const metaPath = join(this.projectsDir, projectId, 'project.json')
     if (!existsSync(metaPath)) return null
     try {
-      return JSON.parse(readFileSync(metaPath, 'utf-8')) as ProjectMeta
+      const raw = readFileSync(metaPath, 'utf-8').replace(/^﻿/, '')
+      return JSON.parse(raw) as ProjectMeta
     } catch (e) {
       logger.error('[ProjectManager] Failed to read project meta:', e)
       return null

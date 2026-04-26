@@ -175,6 +175,21 @@ function parseSongInfo(songName: string): { artist: string, title: string } {
 // Real-time pitch correction info from bridge.dll (TODO: wire via IPC)
 const currentPitchInfo = ref({ detectedHz: 0, targetHz: 0, deviationCents: 0 })
 
+// Lyric sync: interpolate between 16ms audio ticks at 60fps
+// Subtracts PortAudio output latency so lyrics align to what the user hears, not what's enqueued
+let lastPosMs = 0
+let lastTickAt = 0
+let rafId = 0
+
+function lyricsRafLoop() {
+  if (isPlaying.value) {
+    const outputLatency = audioStore.audioStats?.outputLatencyMs ?? 0
+    const elapsed = performance.now() - lastTickAt
+    lyricsStore.currentTimeMs = Math.max(0, lastPosMs + elapsed - outputLatency)
+  }
+  rafId = requestAnimationFrame(lyricsRafLoop)
+}
+
 // Watch pitch params and sync to audio engine
 watch(() => [audioStore.pitchIntensity, audioStore.pitchScaleType, audioStore.pitchTranspose], async ([intensity, scaleType, transpose]: number[]) => {
   if (audioStore.isRunning) {
@@ -203,6 +218,26 @@ watch(() => currentProject.value?.noVocalsPath, (hasPath, oldHasPath) => {
   }
 })
 
+// Auto-start separation when opening an existing project that hasn't been separated yet.
+// Fires immediately on mount (handles sync case) and again if project loads async.
+// oldP guard ensures we only trigger on first project load, not on field updates.
+watch(currentProject, async (p, oldP) => {
+  if (!p || p.noVocalsPath || separationStatus.value !== 'idle') return
+  if (!p.originalPath || oldP) return
+  separationStatus.value = 'running'
+  separationDetail.value = '使用 Demucs 分离人声与伴奏...'
+  projectStore.separationProgress = 0
+  try {
+    const appDataPath = await window.electronAPI.getAppDataPath()
+    const outputDir = appDataPath + '/projects/' + p.projectId
+    await window.electronAPI.startSeparation(p.projectId, p.originalPath, outputDir)
+  } catch (e: any) {
+    separationStatus.value = 'error'
+    separationDetail.value = e.message || '启动分离失败'
+    toastRef.value?.show(e.message || '启动分离失败', 'error')
+  }
+}, { immediate: true })
+
 // Listen to audio clock from main process (PortAudio hardware time)
 onMounted(() => {
   audioStore.loadDevices()
@@ -229,10 +264,10 @@ onMounted(() => {
   }
 
   window.electronAPI.onAudioTick((posMs: number) => {
-    if (isPlaying.value) {
-      lyricsStore.currentTimeMs = posMs
-    }
+    lastPosMs = posMs
+    lastTickAt = performance.now()
   })
+  rafId = requestAnimationFrame(lyricsRafLoop)
   window.electronAPI.onSeparationProgress((data: { projectId: string, progress: number, done?: boolean, error?: string, noVocalsPath?: string, vocalsPath?: string }) => {
     if (data.projectId !== projectStore.currentProjectId) return
     if (data.error) {
@@ -259,6 +294,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelAnimationFrame(rafId)
   window.electronAPI.removeAllListeners('audio:tick')
   window.electronAPI.removeAllListeners('audio:rms-levels')
   window.electronAPI.removeAllListeners('audio:stats')

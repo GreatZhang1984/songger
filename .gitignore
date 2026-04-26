@@ -19,3 +19,5 @@ electron/bridge/build_test/
 # Logs
 rvc_err.txt
 rvc_out.txt
+# Editor local config
+.claude/

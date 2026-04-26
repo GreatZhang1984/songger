@@ -223,7 +223,7 @@ function startAudioPolling() {
   const bridge = loadBridge()
   if (!bridge) return
 
-  // Poll playback position every 50ms
+  // Poll playback position every 16ms (~one frame at 60fps)
   if (!audioTickTimer) {
     const getPos = bridge.func('long long get_playback_position_ms(void)')
     audioTickTimer = setInterval(() => {
@@ -234,7 +234,7 @@ function startAudioPolling() {
       } catch (e) {
         // Stream may have stopped
       }
-    }, 50)
+    }, 16)
   }
 
   // Poll RMS levels every 100ms
