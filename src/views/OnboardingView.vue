@@ -48,23 +48,36 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAudioStore } from '@/stores/audioStore'
 import DeviceSelector from '@/components/DeviceSelector.vue'
 
 const router = useRouter()
+const audioStore = useAudioStore()
+
 const step = ref(1)
 const vbStatus = ref<{ type: 'ok' | 'error'; text: string } | null>(null)
 
+onMounted(() => {
+  audioStore.loadDevices()
+})
+
 async function checkVBCable() {
-  // TODO: Phase 7 通过 PortAudio 枚举设备检测 "CABLE Input"
-  // 当前为模拟
-  const hasCable = false
-  if (hasCable) {
-    vbStatus.value = { type: 'ok', text: '✅ 已检测到 VB-Cable' }
-    step.value = 2
-  } else {
-    vbStatus.value = { type: 'error', text: '❌ 未检测到 VB-Cable，请先安装' }
+  try {
+    const devices = await window.electronAPI.enumerateDevices()
+    const hasCable = devices.some((d: any) =>
+      d.name.toLowerCase().includes('cable') ||
+      d.name.toLowerCase().includes('vb-audio')
+    )
+    if (hasCable) {
+      vbStatus.value = { type: 'ok', text: '✅ 已检测到 VB-Cable' }
+      step.value = 2
+    } else {
+      vbStatus.value = { type: 'error', text: '❌ 未检测到 VB-Cable，请先安装' }
+    }
+  } catch (e) {
+    vbStatus.value = { type: 'error', text: '❌ 检测设备失败' }
   }
 }
 

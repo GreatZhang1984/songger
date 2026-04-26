@@ -93,14 +93,28 @@ export const useProjectStore = defineStore('project', () => {
     currentProjectId.value = id
   }
 
-  function updateProjectStatus(projectId: string, status: Project['status']) {
+  async function updateProjectStatus(projectId: string, status: Project['status']) {
     const p = projects.value.find(p => p.projectId === projectId)
     if (p) p.status = status
+    // Persist to disk
+    try {
+      await window.electronAPI.updateProject(projectId, { status })
+    } catch (e) {
+      console.error('[projectStore] Failed to persist status:', e)
+    }
   }
 
-  function updateProjectField(projectId: string, field: keyof Project, value: any) {
+  async function updateProjectField(projectId: string, field: keyof Project, value: any) {
     const p = projects.value.find(p => p.projectId === projectId)
     if (p) (p as any)[field] = value
+    // Persist to disk
+    try {
+      const patch: any = {}
+      patch[field] = value
+      await window.electronAPI.updateProject(projectId, patch)
+    } catch (e) {
+      console.error('[projectStore] Failed to persist field:', e)
+    }
   }
 
   return {
@@ -111,4 +125,5 @@ export const useProjectStore = defineStore('project', () => {
     importSong, loadProjects, deleteProject, selectProject,
     updateProjectStatus, updateProjectField
   }
+
 })

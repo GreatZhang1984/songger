@@ -1,23 +1,25 @@
 <template>
   <div class="lyric-display" ref="container">
-    <div
-      v-for="(line, lineIdx) in lyricsStore.parsedLines"
-      :key="lineIdx"
-      class="lyric-line"
-      :class="{ active: isLineActive(lineIdx) }"
-      :style="lineIdx === lyricsStore.currentLineIndex ? { transform: `translateY(${scrollOffset}px)` } : {}"
-    >
+    <!-- Previous line (dimmed) -->
+    <div v-if="prevLine" class="lyric-line prev">
+      <span>{{ prevLine.rawText }}</span>
+    </div>
+
+    <!-- Current line with per-word highlight -->
+    <div v-if="currentLine" class="lyric-line current">
       <span
-        v-for="(word, wordIdx) in line.words"
+        v-for="(word, wordIdx) in currentLine.words"
         :key="wordIdx"
         class="word"
-        :class="{
-          active: isWordActive(word),
-          next: isWordNext(word)
-        }"
+        :style="getWordStyle(word)"
       >
         {{ word.text }}
       </span>
+    </div>
+
+    <!-- Next line (dimmed) -->
+    <div v-if="nextLine" class="lyric-line next">
+      <span>{{ nextLine.rawText }}</span>
     </div>
   </div>
 </template>
@@ -33,39 +35,69 @@ const props = defineProps<{
 
 const lyricsStore = useLyricsStore()
 const container = ref<HTMLElement>()
-const scrollOffset = ref(0)
 
-// 当外部传入 lrcText 时解析
+// When external lrcText is passed, parse it
 watch(() => props.lrcText, (text) => {
   if (text) lyricsStore.parseLrc(text)
 }, { immediate: true })
 
-// 当外部传入 currentTimeMs 时更新
+// When external currentTimeMs is passed, update store
 watch(() => props.currentTimeMs, (t) => {
   if (t !== undefined) lyricsStore.currentTimeMs = t
 }, { immediate: true })
 
-const activeLine = computed(() => lyricsStore.currentLineIndex)
+const currentIdx = computed(() => lyricsStore.currentLineIndex)
 
-function isLineActive(lineIdx: number): boolean {
-  return lineIdx === activeLine.value
-}
+const currentLine = computed(() => {
+  const idx = currentIdx.value
+  return lyricsStore.parsedLines[idx] || null
+})
 
-function isWordActive(word: { startTime: number; endTime: number }): boolean {
+const prevLine = computed(() => {
+  const idx = currentIdx.value
+  return idx > 0 ? lyricsStore.parsedLines[idx - 1] : null
+})
+
+const nextLine = computed(() => {
+  const idx = currentIdx.value
+  return idx < lyricsStore.parsedLines.length - 1 ? lyricsStore.parsedLines[idx + 1] : null
+})
+
+function getWordStyle(word: { startTime: number; endTime: number }) {
   const t = lyricsStore.currentTimeMs + lyricsStore.offsetMs
-  return t >= word.startTime && t < word.endTime
+  const duration = word.endTime - word.startTime
+  if (duration <= 0) return {}
+
+  const progress = Math.max(0, Math.min(1, (t - word.startTime) / duration))
+
+  if (t < word.startTime) {
+    // Future word
+    return {
+      color: `rgba(255, 255, 255, 0.3)`,
+      textShadow: 'none'
+    }
+  } else if (t >= word.endTime) {
+    // Past word - fully highlighted with glow fade
+    const sinceEnd = t - word.endTime
+    const glowOpacity = Math.max(0, 1 - sinceEnd / 800)
+    return {
+      color: '#fff',
+      textShadow: `0 0 ${12 * glowOpacity}px rgba(255, 255, 255, ${0.4 * glowOpacity})`
+    }
+  } else {
+    // Active word - gradient fill effect
+    return {
+      color: '#ff6b6b',
+      textShadow: `0 0 16px rgba(255, 107, 107, ${0.5 + progress * 0.5})`
+    }
+  }
 }
 
-function isWordNext(word: { startTime: number }): boolean {
-  const t = lyricsStore.currentTimeMs + lyricsStore.offsetMs
-  return t < word.startTime && word.startTime - t < 500
-}
-
-// 自动滚动：让当前行保持在可视区域中央
-watch(activeLine, (idx) => {
+// Auto-scroll to keep current line centered
+watch(currentIdx, () => {
   if (!container.value) return
   const lineEls = container.value.querySelectorAll('.lyric-line')
-  const activeEl = lineEls[idx] as HTMLElement
+  const activeEl = lineEls[1] as HTMLElement // current is always index 1
   if (activeEl) {
     const containerHeight = container.value.clientHeight
     const lineTop = activeEl.offsetTop
@@ -81,38 +113,61 @@ watch(activeLine, (idx) => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 40px 20px;
+  gap: 12px;
+  padding: 60px 20px;
   overflow-y: auto;
-  max-height: 400px;
-  mask-image: linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%);
+  max-height: 100%;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 20%,
+    black 80%,
+    transparent 100%
+  );
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 20%,
+    black 80%,
+    transparent 100%
+  );
 }
 .lyric-display::-webkit-scrollbar {
   display: none;
 }
 .lyric-line {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1.8;
-  color: #555;
-  transition: all 0.15s ease;
   text-align: center;
   white-space: nowrap;
+  transition: all 0.3s ease;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px;
 }
-.lyric-line.active {
-  font-size: 24px;
-  color: #aaa;
+.lyric-line.prev {
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.2);
+  filter: blur(0.5px);
+}
+.lyric-line.current {
+  font-size: 28px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  min-height: 52px;
+}
+.lyric-line.next {
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.15);
+  filter: blur(1px);
 }
 .word {
-  transition: color 0.08s ease;
+  transition: color 0.08s ease, text-shadow 0.15s ease;
   display: inline-block;
-}
-.word.active {
-  color: #ff4444;
-  font-weight: 600;
-  text-shadow: 0 0 12px rgba(255, 68, 68, 0.3);
-}
-.word.next {
-  color: #cc8800;
+  white-space: pre;
 }
 </style>

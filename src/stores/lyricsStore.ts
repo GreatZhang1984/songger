@@ -1,6 +1,5 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import LrcParser from 'lrc-parser'
 
 export interface LyricWord {
   text: string
@@ -12,6 +11,142 @@ export interface LyricLine {
   words: LyricWord[]
   startTime: number
   endTime: number
+  rawText: string
+}
+
+function timeToMs(timeStr: string): number {
+  const parts = timeStr.split(':')
+  const min = parseInt(parts[0], 10)
+  const sec = parseFloat(parts[1])
+  return Math.round(min * 60000 + sec * 1000)
+}
+
+function splitIntoWords(text: string): string[] {
+  const result: string[] = []
+  let current = ''
+
+  for (const ch of text) {
+    if (/[\u4e00-\u9fa5\uff00-\uffef\u3000-\u303f]/.test(ch)) {
+      if (current.trim()) {
+        result.push(current)
+        current = ''
+      }
+      result.push(ch)
+    } else if (ch === ' ') {
+      if (current.trim()) {
+        result.push(current)
+        current = ''
+      }
+    } else {
+      current += ch
+    }
+  }
+
+  if (current.trim()) {
+    result.push(current)
+  }
+
+  return result.length > 0 ? result : [text]
+}
+
+/**
+ * Parse Enhanced LRC format with per-word timestamps.
+ * Format: [mm:ss.xx]<mm:ss.xx>word<mm:ss.xx>word...
+ * Falls back to standard LRC (line-level) if no word tags found.
+ */
+function parseEnhancedLrc(lrcText: string): LyricLine[] {
+  const lines = lrcText.split(/\r?\n/)
+  const result: LyricLine[] = []
+
+  const enhancedWordRe = /<(\d{2}:\d{2}\.\d{2,3})>/g
+  const lineTimeRe = /^\[(\d{2}:\d{2}\.\d{2,3})\]/
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim()
+    if (!line) continue
+
+    const lineMatch = lineTimeRe.exec(line)
+    if (!lineMatch) continue
+
+    const lineStart = timeToMs(lineMatch[1])
+    const lineContent = line.slice(lineMatch[0].length)
+    const wordMatches = Array.from(lineContent.matchAll(enhancedWordRe))
+
+    if (wordMatches.length > 0) {
+      const words: LyricWord[] = []
+
+      for (let j = 0; j < wordMatches.length; j++) {
+        const match = wordMatches[j]
+        const wordStart = timeToMs(match[1])
+        const tagEnd = match.index! + match[0].length
+        const nextMatch = wordMatches[j + 1]
+        const wordText = nextMatch
+          ? lineContent.slice(tagEnd, nextMatch.index)
+          : lineContent.slice(tagEnd)
+        const wordEnd = nextMatch ? timeToMs(nextMatch[1]) : lineStart + 2000
+
+        words.push({
+          text: wordText,
+          startTime: wordStart,
+          endTime: wordEnd
+        })
+      }
+
+      const lineEnd = words.length > 0 ? words[words.length - 1].endTime : lineStart + 3000
+      result.push({
+        words,
+        startTime: lineStart,
+        endTime: lineEnd,
+        rawText: lineContent.replace(enhancedWordRe, '')
+      })
+    } else {
+      result.push({
+        words: [],
+        startTime: lineStart,
+        endTime: 0,
+        rawText: lineContent
+      })
+    }
+  }
+
+  for (let i = 0; i < result.length; i++) {
+    const line = result[i]
+    if (line.words.length === 0) {
+      line.endTime = i < result.length - 1 ? result[i + 1].startTime : line.startTime + 5000
+      const text = line.rawText.trim()
+      if (text.length > 0) {
+        const duration = line.endTime - line.startTime
+        const segments = splitIntoWords(text)
+        const segDuration = segments.length > 0 ? duration / segments.length : duration
+        line.words = segments.map((seg, idx) => ({
+          text: seg,
+          startTime: line.startTime + idx * segDuration,
+          endTime: line.startTime + (idx + 1) * segDuration
+        }))
+        if (line.words.length === 0) {
+          line.words = [{ text: ' ', startTime: line.startTime, endTime: line.endTime }]
+        }
+      } else {
+        line.words = [{ text: ' ', startTime: line.startTime, endTime: line.endTime }]
+      }
+    }
+  }
+
+  return result
+}
+
+function parsePlainText(text: string): LyricLine[] {
+  const lines = text.split(/\r?\n/).filter(Boolean)
+  return lines.map((line, i) => {
+    const start = i * 4000
+    const end = start + 4000
+    return {
+      words: [{ text: line, startTime: start, endTime: end }],
+      startTime: start,
+      endTime: end,
+      rawText: line
+    }
+  })
 }
 
 export const useLyricsStore = defineStore('lyrics', () => {
@@ -22,7 +157,7 @@ export const useLyricsStore = defineStore('lyrics', () => {
   const isLoading = ref(false)
   const source = ref<'lrclib' | 'netease' | 'cache' | 'manual' | ''>('')
 
-  // 当前行索引（二分查找，O(log n)）
+  // Current line index (binary search, O(log n))
   const currentLineIndex = computed(() => {
     const t = currentTimeMs.value + offsetMs.value
     let left = 0
@@ -42,44 +177,18 @@ export const useLyricsStore = defineStore('lyrics', () => {
 
   function parseLrc(lrcText: string) {
     try {
-      const parsed = LrcParser(lrcText)
-      const scripts = parsed.scripts || []
-      const lines: LyricLine[] = []
-
-      for (let i = 0; i < scripts.length; i++) {
-        const s = scripts[i]
-        const nextStart = i < scripts.length - 1 ? scripts[i + 1].start * 1000 : (s.start * 1000 + 5000)
-        const lineStart = s.start * 1000
-        const lineEnd = (s.end || nextStart)
-
-        // 将一行文本拆分为逐字（简化：按字符均分时间）
-        const chars = s.text.split('')
-        const duration = lineEnd - lineStart
-        const charDuration = chars.length > 0 ? duration / chars.length : duration
-
-        const words: LyricWord[] = chars.map((ch: string, idx: number) => ({
-          text: ch,
-          startTime: lineStart + idx * charDuration,
-          endTime: lineStart + (idx + 1) * charDuration
-        }))
-
-        lines.push({
-          words,
-          startTime: lineStart,
-          endTime: lineEnd
-        })
+      const enhanced = parseEnhancedLrc(lrcText)
+      if (enhanced.length > 0) {
+        parsedLines.value = enhanced
+        rawLrc.value = lrcText
+      } else {
+        parsedLines.value = parsePlainText(lrcText)
+        rawLrc.value = lrcText
       }
-
-      parsedLines.value = lines
-      rawLrc.value = lrcText
     } catch (e) {
       console.error('[lyricsStore] LRC parse failed:', e)
-      // 降级：按纯文本显示
-      parsedLines.value = lrcText.split('\n').filter(Boolean).map((line, i) => ({
-        words: [{ text: line, startTime: i * 3000, endTime: (i + 1) * 3000 }],
-        startTime: i * 3000,
-        endTime: (i + 1) * 3000
-      }))
+      parsedLines.value = parsePlainText(lrcText)
+      rawLrc.value = lrcText
     }
   }
 
@@ -113,6 +222,10 @@ export const useLyricsStore = defineStore('lyrics', () => {
     }
   }
 
+  function setOffset(ms: number) {
+    offsetMs.value = ms
+  }
+
   function clear() {
     rawLrc.value = ''
     parsedLines.value = []
@@ -122,6 +235,6 @@ export const useLyricsStore = defineStore('lyrics', () => {
 
   return {
     rawLrc, parsedLines, currentTimeMs, offsetMs, isLoading, source, currentLineIndex,
-    parseLrc, fetchLyric, importLyric, clear
+    parseLrc, fetchLyric, importLyric, setOffset, clear
   }
 })

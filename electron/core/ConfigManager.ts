@@ -8,6 +8,8 @@ export interface SonggerConfig {
     outputDeviceId: number
     sampleRate: number
     bufferSize: number
+    delayCompensationMs: number
+    wasapiExclusive: boolean
   }
   pitch: {
     intensity: number
@@ -34,8 +36,10 @@ const DEFAULT_CONFIG: SonggerConfig = {
   audio: {
     inputDeviceId: -1,
     outputDeviceId: -1,
-    sampleRate: 44100,
-    bufferSize: 128
+    sampleRate: 48000,
+    bufferSize: 128,
+    delayCompensationMs: 0,
+    wasapiExclusive: false
   },
   pitch: {
     intensity: 0.5,

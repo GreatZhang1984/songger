@@ -6,6 +6,8 @@ export interface SonggerConfig {
     outputDeviceId: number
     sampleRate: number
     bufferSize: number
+    delayCompensationMs: number
+    wasapiExclusive: boolean
   }
   pitch: {
     intensity: number

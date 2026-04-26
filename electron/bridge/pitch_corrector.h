@@ -3,11 +3,10 @@
 #include <cstddef>
 #include <vector>
 
-// Forward declarations for aubio / Rubber Band
-// Actual headers included in .cpp after local compilation
-struct aubio_pitch_t;
-struct aubio_fvec_t;
-struct RubberBandStretcher;
+#include <aubio.h>
+
+// Forward declaration for Rubber Band (namespace scoped)
+namespace RubberBand { class RubberBandStretcher; }
 
 namespace songger {
 
@@ -63,11 +62,11 @@ private:
 
   // aubio objects
   aubio_pitch_t* aubioPitch_ = nullptr;
-  aubio_fvec_t* aubioInput_ = nullptr;
-  aubio_fvec_t* aubioOutput_ = nullptr;
+  fvec_t* aubioInput_ = nullptr;
+  fvec_t* aubioOutput_ = nullptr;
 
   // Rubber Band stretcher
-  RubberBandStretcher* rbStretcher_ = nullptr;
+  RubberBand::RubberBandStretcher* rbStretcher_ = nullptr;
 
   // Metrics
   float currentPitchHz_ = 0.0f;

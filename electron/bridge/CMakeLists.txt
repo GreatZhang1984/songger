@@ -7,7 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(WIN32)
   set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
   add_definitions(-DBRIDGE_EXPORTS)
-  add_compile_options(/utf-8)
+  if(MSVC)
+    add_compile_options(/utf-8)
+  endif()
 endif()
 
 # ============================================================
@@ -24,41 +26,34 @@ set(PA_USE_WDMKS OFF CACHE BOOL "" FORCE)
 add_subdirectory(deps/portaudio)
 
 # ============================================================
-# aubio + Rubber Band (TODO: Phase 2 - compile locally)
+# aubio
 # ============================================================
-# After compiling aubio and Rubber Band on local machine:
-# 1. Build aubio: cd deps/aubio && python waf configure build --prefix=../aubio-install
-# 2. Build Rubber Band: cd deps/rubberband && meson setup build && ninja -C build
-# 3. Update the paths below to point to the compiled libraries
+set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+add_subdirectory(deps/aubio)
 
-# TODO: Uncomment after local compilation
-# set(AUBIO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/aubio-install")
-# set(RUBBERBAND_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/rubberband/build")
-
-# Source files
+# ============================================================
+# bridge.dll
+# ============================================================
 set(BRIDGE_SOURCES
   bridge.cpp
   ring_buffer.cpp
   audio_engine.cpp
   pitch_corrector.cpp
+  ipc_stream.cpp
+  deps/rubberband/single/RubberBandSingle.cpp
 )
 
 add_library(bridge SHARED ${BRIDGE_SOURCES})
 
 target_include_directories(bridge PRIVATE
   deps/portaudio/include
-  # TODO: Add after local compilation
-  # deps/aubio/src
-  # deps/aubio-install/include
-  # deps/rubberband/src
-  # deps/rubberband/build
+  deps/aubio/src
+  deps/rubberband
 )
 
 target_link_libraries(bridge PRIVATE
   portaudio
-  # TODO: Add after local compilation
-  # ${AUBIO_ROOT}/lib/aubio.lib
-  # ${RUBBERBAND_ROOT}/librubberband.dll.a
+  aubio
 )
 
 if(WIN32)
@@ -66,10 +61,12 @@ if(WIN32)
     ole32
     uuid
     winmm
+    ws2_32
   )
 endif()
 
 set_target_properties(bridge PROPERTIES
+  PREFIX ""  # Do not prefix with 'lib' on MinGW
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
   ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
   LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib

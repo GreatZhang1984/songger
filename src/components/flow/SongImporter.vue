@@ -9,15 +9,8 @@
     <div class="inner">
       <div class="icon">🎵</div>
       <p class="hint">拖拽音频文件到此处</p>
-      <p class="sub">支持 MP3 / WAV / FLAC / M4A</p>
+      <p class="sub">支持 MP3 / WAV / FLAC / M4A / KGG / KGMA</p>
       <button @click="pickFile">选择文件</button>
-      <input
-        ref="fileInput"
-        type="file"
-        accept=".mp3,.wav,.flac,.m4a,audio/*"
-        style="display: none"
-        @change="onFileChange"
-      />
     </div>
   </div>
 </template>
@@ -30,18 +23,21 @@ const emit = defineEmits<{
 }>()
 
 const dragging = ref(false)
-const fileInput = ref<HTMLInputElement>()
 
-function pickFile() {
-  fileInput.value?.click()
-}
-
-function onFileChange(e: Event) {
-  const files = (e.target as HTMLInputElement).files
-  if (files && files.length > 0) {
-    // TODO: Electron 中使用 ipc 传递文件路径
-    // 当前为 Web 环境占位
-    emit('import', (files[0] as any).path || files[0].name)
+async function pickFile() {
+  try {
+    const result = await window.electronAPI.openFileDialog({
+      filters: [
+        { name: '音频文件', extensions: ['mp3', 'wav', 'flac', 'm4a', 'kgg', 'kgma'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    })
+    if (!result.canceled && result.filePaths.length > 0) {
+      emit('import', result.filePaths[0])
+    }
+  } catch (e) {
+    console.error('[SongImporter] openFileDialog failed:', e)
   }
 }
 
@@ -51,8 +47,10 @@ function onDrop(e: DragEvent) {
   if (files && files.length > 0) {
     const file = files[0]
     const ext = file.name.split('.').pop()?.toLowerCase()
-    if (['mp3', 'wav', 'flac', 'm4a'].includes(ext || '')) {
-      emit('import', (file as any).path || file.name)
+    if (['mp3', 'wav', 'flac', 'm4a', 'kgg', 'kgma'].includes(ext || '')) {
+      // In Electron, dataTransfer files may have path property
+      const path = (file as any).path || file.name
+      emit('import', path)
     } else {
       alert('不支持的文件格式')
     }

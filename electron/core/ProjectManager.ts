@@ -110,6 +110,21 @@ export class ProjectManager {
     return updated
   }
 
+  saveLyric(projectId: string, lrcText: string): string | null {
+    const meta = this.getProject(projectId)
+    if (!meta) return null
+    const projectDir = join(this.projectsDir, projectId)
+    const lrcPath = join(projectDir, 'lyrics.lrc')
+    try {
+      writeFileSync(lrcPath, lrcText, 'utf-8')
+      this.updateProject(projectId, { lrcPath })
+      return lrcPath
+    } catch (e) {
+      logger.error('[ProjectManager] saveLyric failed:', e)
+      return null
+    }
+  }
+
   private saveMeta(projectId: string, meta: ProjectMeta): void {
     const metaPath = join(this.projectsDir, projectId, 'project.json')
     writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8')

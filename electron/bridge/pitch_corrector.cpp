@@ -3,9 +3,8 @@
 #include <cstring>
 #include <algorithm>
 
-// TODO: After compiling aubio and Rubber Band locally, uncomment these:
-// #include <aubio/aubio.h>
-// #include <rubberband/RubberBandStretcher.h>
+#include <aubio.h>
+#include <rubberband/RubberBandStretcher.h>
 
 namespace songger {
 
@@ -34,25 +33,53 @@ PitchCorrector::~PitchCorrector() {
 }
 
 bool PitchCorrector::init() {
-  // TODO: Phase 2 - Initialize aubio pitch detector
-  // aubioPitch_ = new_aubio_pitch("yin", bufferSize_, bufferSize_ / 4, sampleRate_);
-  // aubioInput_ = new_fvec(bufferSize_);
-  // aubioOutput_ = new_fvec(1);
+  // aubio YIN pitch detector: analysis window 1024, hop = bufferSize
+  aubioPitch_ = new_aubio_pitch("yin", 1024, bufferSize_, sampleRate_);
+  if (!aubioPitch_) {
+    printf("[PitchCorrector] Failed to create aubio pitch detector\n");
+    return false;
+  }
+  aubio_pitch_set_unit(aubioPitch_, "Hz");
+  aubio_pitch_set_silence(aubioPitch_, -40.0f);
 
-  // TODO: Phase 2 - Initialize Rubber Band R2 stretcher
-  // rbStretcher_ = new RubberBand::RubberBandStretcher(
-  //   sampleRate_, 1,
-  //   RubberBand::RubberBandStretcher::OptionProcessRealTime |
-  //   RubberBand::RubberBandStretcher::OptionPitchHighQuality
-  // );
+  aubioInput_ = new_fvec(bufferSize_);
+  aubioOutput_ = new_fvec(1);
 
-  printf("[PitchCorrector] init(sampleRate=%d, bufferSize=%d) - STUB\n",
+  // Rubber Band real-time pitch shifter (mono)
+  rbStretcher_ = new RubberBand::RubberBandStretcher(
+    static_cast<size_t>(sampleRate_),
+    1,  // channels
+    RubberBand::RubberBandStretcher::OptionProcessRealTime |
+    RubberBand::RubberBandStretcher::OptionPitchHighQuality
+  );
+  if (!rbStretcher_) {
+    printf("[PitchCorrector] Failed to create RubberBand stretcher\n");
+    return false;
+  }
+  rbStretcher_->setPitchScale(1.0);
+
+  printf("[PitchCorrector] init(sampleRate=%d, bufferSize=%d) OK\n",
          sampleRate_, bufferSize_);
   return true;
 }
 
 void PitchCorrector::shutdown() {
-  // TODO: cleanup aubio / Rubber Band
+  if (aubioPitch_) {
+    del_aubio_pitch(aubioPitch_);
+    aubioPitch_ = nullptr;
+  }
+  if (aubioInput_) {
+    del_fvec(aubioInput_);
+    aubioInput_ = nullptr;
+  }
+  if (aubioOutput_) {
+    del_fvec(aubioOutput_);
+    aubioOutput_ = nullptr;
+  }
+  if (rbStretcher_) {
+    delete rbStretcher_;
+    rbStretcher_ = nullptr;
+  }
   printf("[PitchCorrector] shutdown()\n");
 }
 
@@ -75,26 +102,59 @@ void PitchCorrector::setCustomScale(const bool notes[12]) {
 }
 
 void PitchCorrector::process(const float* input, float* output, size_t frames) {
-  // STUB: bypass mode - copy input to output
-  // TODO: Phase 2 - Real implementation:
-  // 1. Run aubio YIN pitch detection on input
-  // 2. Quantize detected pitch to target scale
-  // 3. Calculate pitch shift ratio (target / detected)
-  // 4. Run Rubber Band pitch shift
-  // 5. Crossfade based on intensity
-
-  if (intensity_ <= 0.0f || frames == 0) {
+  if (intensity_ <= 0.0f || frames == 0 || !aubioPitch_ || !rbStretcher_) {
     std::memcpy(output, input, frames * sizeof(float));
     return;
   }
 
-  // Placeholder: just copy with slight delay simulation
-  std::memcpy(output, input, frames * sizeof(float));
+  // 1. Feed input to aubio pitch detector (hop_size = bufferSize_)
+  for (size_t i = 0; i < frames; ++i) {
+    aubioInput_->data[i] = input[i];
+  }
+  aubio_pitch_do(aubioPitch_, aubioInput_, aubioOutput_);
 
-  // Update metrics (fake values for now)
-  currentPitchHz_ = 440.0f;
-  targetPitchHz_ = 440.0f;
-  currentDeviationCents_ = 0.0f;
+  float detectedHz = aubioOutput_->data[0];
+  float confidence = aubio_pitch_get_confidence(aubioPitch_);
+  currentPitchHz_ = detectedHz;
+
+  // 2. Determine target pitch
+  float targetHz = detectedHz;
+  if (confidence > 0.35f && detectedHz > 0.0f) {
+    targetHz = quantizePitch(detectedHz);
+  }
+  targetPitchHz_ = targetHz;
+
+  // 3. Calculate pitch shift ratio
+  float pitchScale = 1.0f;
+  if (detectedHz > 0.0f && targetHz > 0.0f) {
+    pitchScale = targetHz / detectedHz;
+  }
+  // Apply transpose
+  pitchScale *= std::pow(2.0f, transpose_ / 12.0f);
+
+  // Clamp to reasonable range (-12 to +12 semitones effective)
+  pitchScale = std::clamp(pitchScale, 0.5f, 2.0f);
+
+  currentDeviationCents_ = 1200.0f * std::log2(pitchScale);
+
+  // 4. Set Rubber Band pitch scale
+  rbStretcher_->setPitchScale(pitchScale);
+
+  // 5. Process through Rubber Band
+  const float* inPtrs[1] = { input };
+  rbStretcher_->process(inPtrs, static_cast<int>(frames), false);
+
+  // 6. Retrieve output
+  float* outPtrs[1] = { output };
+  size_t retrieved = rbStretcher_->retrieve(outPtrs, static_cast<int>(frames));
+  if (retrieved < frames) {
+    std::fill(output + retrieved, output + frames, 0.0f);
+  }
+
+  // 7. Crossfade based on intensity
+  for (size_t i = 0; i < frames; ++i) {
+    output[i] = input[i] * (1.0f - intensity_) + output[i] * intensity_;
+  }
 }
 
 float PitchCorrector::freqToMidi(float freq) const {
@@ -154,9 +214,6 @@ float PitchCorrector::quantizePitch(float pitchHz) const {
       }
       break;
   }
-
-  // Apply transpose
-  midi += transpose_;
 
   return midiToFreq(midi);
 }

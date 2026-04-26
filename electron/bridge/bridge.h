@@ -28,7 +28,8 @@ BRIDGE_API int  audio_init(int sampleRate, int bufferSize);
 BRIDGE_API int  audio_enumerate_devices(DeviceInfo* out, int maxCount);
 BRIDGE_API int  audio_set_input_device(int deviceId);
 BRIDGE_API int  audio_set_output_device(int deviceId);
-BRIDGE_API void audio_start(void);
+BRIDGE_API void audio_set_wasapi_exclusive(int enable);
+BRIDGE_API int  audio_start(void);
 BRIDGE_API void audio_stop(void);
 
 BRIDGE_API void set_pitch_correction(float intensity, int scaleType);
@@ -39,6 +40,21 @@ BRIDGE_API void load_accompaniment(const char* wavPath);
 BRIDGE_API void set_delay_compensation(int trackId, int ms);
 
 BRIDGE_API long long get_playback_position_ms(void);
+
+BRIDGE_API void get_rms_levels(float* levels); // levels[3]
+
+typedef struct {
+  int xrunCount;
+  double inputLatencyMs;
+  double outputLatencyMs;
+  double totalLatencyMs;
+  int bufferSize;
+  int sampleRate;
+} AudioStats;
+
+BRIDGE_API void get_audio_stats(AudioStats* out);
+
+BRIDGE_API void set_ai_cover_enabled(int enable);
 
 BRIDGE_API void set_device_change_callback(void (*cb)(int event));
 BRIDGE_API void set_time_callback(void (*cb)(long long posMs));

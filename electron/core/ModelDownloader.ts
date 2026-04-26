@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { join } from 'path'
-import { createWriteStream, existsSync, mkdirSync, renameSync, unlinkSync } from 'fs'
+import { createWriteStream, existsSync, mkdirSync, renameSync, unlinkSync, statSync, createReadStream } from 'fs'
 import { createHash } from 'crypto'
 import https from 'https'
 import http from 'http'
@@ -23,7 +23,6 @@ export class ModelDownloader {
   private modelsDir: string
   private downloadQueue: ModelInfo[] = []
   private isDownloading = false
-  private abortController: AbortController | null = null
 
   // 可配置的镜像源（方便国内用户）
   mirrorBaseUrl = 'https://models.songger.app'
@@ -41,8 +40,26 @@ export class ModelDownloader {
   isModelInstalled(model: ModelInfo): boolean {
     const targetPath = join(this.modelsDir, model.installPath)
     if (!existsSync(targetPath)) return false
-    // TODO: MD5 校验（大文件校验较耗时，可抽离为独立方法）
+    // Skip MD5 for large files during quick check; full check available via verifyModelMd5
     return true
+  }
+
+  /**
+   * 完整 MD5 校验
+   */
+  async verifyModelMd5(model: ModelInfo): Promise<boolean> {
+    const targetPath = join(this.modelsDir, model.installPath)
+    if (!existsSync(targetPath)) return false
+    const hash = createHash('md5')
+    return new Promise((resolve, reject) => {
+      const stream = createReadStream(targetPath)
+      stream.on('data', (chunk) => hash.update(chunk))
+      stream.on('end', () => {
+        const digest = hash.digest('hex')
+        resolve(digest.toLowerCase() === model.md5.toLowerCase())
+      })
+      stream.on('error', reject)
+    })
   }
 
   /**
@@ -67,7 +84,12 @@ export class ModelDownloader {
         onProgress?.(model.name, model.sizeBytes, model.sizeBytes)
         continue
       }
-      await this.downloadSingle(model, onProgress)
+      try {
+        await this.downloadSingle(model, onProgress)
+      } catch (err) {
+        console.error(`[ModelDownloader] Failed to download ${model.name}:`, err)
+        throw err
+      }
     }
 
     this.downloadQueue = []
@@ -85,9 +107,14 @@ export class ModelDownloader {
       mkdirSync(targetDir, { recursive: true })
     }
 
-    // 断点续传：获取已下载大小
+    // Resume support: get already downloaded size
     let startByte = 0
-    // TODO: stat tempPath 获取已下载大小
+    if (existsSync(tempPath)) {
+      try {
+        const stat = statSync(tempPath)
+        startByte = stat.size
+      } catch { /* ignore */ }
+    }
 
     const url = new URL(model.url.replace('{{mirror}}', this.mirrorBaseUrl))
     const client = url.protocol === 'https:' ? https : http
@@ -96,38 +123,57 @@ export class ModelDownloader {
       const request = client.get(url, {
         headers: startByte > 0 ? { Range: `bytes=${startByte}-` } : {}
       }, (res) => {
-        const total = parseInt(res.headers['content-length'] || '0') + startByte
-        let downloaded = startByte
+        // Handle redirects
+        if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          const redirectUrl = new URL(res.headers.location, url)
+          const redirectClient = redirectUrl.protocol === 'https:' ? https : http
+          redirectClient.get(redirectUrl, {
+            headers: startByte > 0 ? { Range: `bytes=${startByte}-` } : {}
+          }, (res2) => handleResponse(res2)).on('error', reject)
+          return
+        }
 
-        const fileStream = createWriteStream(tempPath, { flags: startByte > 0 ? 'a' : 'w' })
+        handleResponse(res)
 
-        res.on('data', (chunk: Buffer) => {
-          downloaded += chunk.length
-          fileStream.write(chunk)
-          onProgress?.(model.name, downloaded, total)
-        })
+        function handleResponse(response: typeof res) {
+          const total = parseInt(response.headers['content-length'] || '0') + startByte
+          let downloaded = startByte
 
-        res.on('end', () => {
-          fileStream.end()
-          // MD5 校验
-          // TODO: 计算 tempPath 的 MD5，与 model.md5 对比
-          // 校验通过则重命名
-          renameSync(tempPath, targetPath)
-          resolve()
-        })
+          const fileStream = createWriteStream(tempPath, { flags: startByte > 0 ? 'a' : 'w' })
 
-        res.on('error', (err) => {
-          fileStream.destroy()
-          reject(err)
-        })
+          response.on('data', (chunk: Buffer) => {
+            downloaded += chunk.length
+            fileStream.write(chunk)
+            onProgress?.(model.name, downloaded, total)
+          })
+
+          response.on('end', () => {
+            fileStream.end(() => {
+              // Optional MD5 verification (async, may be slow for multi-GB files)
+              // For now, rename immediately; caller can verify later with verifyModelMd5
+              renameSync(tempPath, targetPath)
+              resolve()
+            })
+          })
+
+          response.on('error', (err) => {
+            fileStream.destroy()
+            reject(err)
+          })
+        }
       })
 
       request.on('error', reject)
+
+      // Timeout after 60s of inactivity
+      request.setTimeout(60000, () => {
+        request.destroy()
+        reject(new Error('Download timeout'))
+      })
     })
   }
 
   cancel(): void {
-    this.abortController?.abort()
     this.isDownloading = false
     this.downloadQueue = []
   }

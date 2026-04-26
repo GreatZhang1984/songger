@@ -15,7 +15,13 @@
           </router-link>
         </div>
         <div class="project-list">
-          <div v-for="p in recentProjects" :key="p.projectId" class="project-card">
+          <div
+            v-for="p in recentProjects"
+            :key="p.projectId"
+            class="project-card"
+            @click="openProject(p.projectId)"
+            style="cursor: pointer;"
+          >
             <div class="name">{{ p.songName }}</div>
             <div class="meta">
               <span class="status" :class="p.status">{{ statusLabel(p.status) }}</span>
@@ -58,13 +64,17 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useAudioStore } from '@/stores/audioStore'
+import { useProjectStore } from '@/stores/projectStore'
 import { useAIStore, type ServiceName } from '@/stores/aiStore'
 import DeviceSelector from '@/components/DeviceSelector.vue'
 import VUMeter from '@/components/VUMeter.vue'
 import ToastNotification from '@/components/ToastNotification.vue'
 
+const router = useRouter()
 const audioStore = useAudioStore()
+const projectStore = useProjectStore()
 const aiStore = useAIStore()
 const toastRef = ref<InstanceType<typeof ToastNotification>>()
 
@@ -79,10 +89,10 @@ onMounted(async () => {
   audioStore.loadDevices()
   aiStore.refreshStatus()
 
-  // 加载最近项目
+  // 加载项目列表到 store
   try {
-    const list = await window.electronAPI.listProjects()
-    recentProjects.value = list.slice(0, 5)
+    await projectStore.loadProjects()
+    recentProjects.value = projectStore.projects.slice(0, 5)
   } catch (e) {
     console.log('Projects not yet available')
   }
@@ -119,6 +129,32 @@ function formatDate(iso: string): string {
   if (!iso) return ''
   const d = new Date(iso)
   return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+async function openProject(projectId: string) {
+  // Always fetch latest project data from disk to ensure noVocalsPath etc. are up to date
+  try {
+    const project = await window.electronAPI.getProject(projectId)
+    if (project) {
+      const idx = projectStore.projects.findIndex(p => p.projectId === projectId)
+      if (idx >= 0) {
+        // Merge latest data, preserving status if disk doesn't have it
+        projectStore.projects[idx] = {
+          ...project,
+          status: project.noVocalsPath ? 'ready' : 'imported'
+        }
+      } else {
+        projectStore.projects.push({
+          ...project,
+          status: project.noVocalsPath ? 'ready' : 'imported'
+        })
+      }
+    }
+  } catch (e) {
+    console.error('[HomeView] Failed to load project:', e)
+  }
+  projectStore.selectProject(projectId)
+  router.push('/sing')
 }
 </script>
 

@@ -3,6 +3,7 @@
 #include "bridge.h"
 #include "ring_buffer.h"
 #include "pitch_corrector.h"
+#include "ipc_stream.h"
 #include <portaudio.h>
 #include <memory>
 #include <vector>
@@ -24,6 +25,7 @@ struct AudioEngineConfig {
   int bufferSize = 128;
   int inputDeviceId = -1;
   int outputDeviceId = -1;
+  bool wasapiExclusive = false;
 };
 
 class AudioEngine {
@@ -42,6 +44,7 @@ public:
   std::vector<DeviceInfo> enumerateDevices();
   bool setInputDevice(int deviceId);
   bool setOutputDevice(int deviceId);
+  void setWasapiExclusive(bool exclusive) { config_.wasapiExclusive = exclusive; }
 
   // Pitch correction
   void setPitchCorrection(float intensity, int scaleType);
@@ -52,11 +55,30 @@ public:
   void setDelayCompensation(int trackId, int ms);
   void loadAccompaniment(const char* wavPath);
 
+  // RMS levels for UI VUMeter
+  void getRmsLevels(float* out) const;
+
   // Clock (hardware-accurate, driven by PortAudio)
   long long getPlaybackPositionMs() const;
 
+  // AI Cover pipeline control
+  void setAiCoverEnabled(bool enable);
+  bool isAiCoverEnabled() const { return aiCoverEnabled_.load(); }
+
+  // Performance stats
+  struct Stats {
+    int xrunCount = 0;          // Total xruns (underflow + overflow)
+    double inputLatencyMs = 0;  // Measured input latency
+    double outputLatencyMs = 0; // Measured output latency
+    double totalLatencyMs = 0;  // Estimated round-trip latency
+    int bufferSize = 0;
+    int sampleRate = 0;
+  };
+  Stats getStats() const;
+
   // State
   bool isRunning() const { return running_.load(); }
+  const AudioEngineConfig& getConfig() const { return config_; }
 
   // Ring Buffer access (for external modules like RVC)
   RingBuffer* getMicRingBuffer() { return micRing_.get(); }
@@ -73,8 +95,12 @@ private:
 
   std::unique_ptr<RingBuffer> micRing_;
   std::unique_ptr<RingBuffer> correctedRing_;
-  std::unique_ptr<RingBuffer> accompanimentRing_;
   std::unique_ptr<RingBuffer> aiCoverRing_;
+
+  // Accompaniment: loaded into memory, played directly in callback
+  std::vector<float> accompanimentData_; // interleaved stereo, resampled to config_.sampleRate
+  std::atomic<size_t> accompanimentReadPos_{0};
+  int accompanimentSampleRate_ = 0;
 
   std::unique_ptr<PitchCorrector> pitchCorrector_;
 
@@ -82,6 +108,16 @@ private:
   std::thread pitchThread_;
   std::atomic<bool> pitchThreadRunning_{false};
   void pitchCorrectionLoop();
+
+  // RMS levels (atomic, updated in PortAudio callback)
+  alignas(64) mutable std::atomic<float> rmsLevels_[3] = {-99.0f, -99.0f, -99.0f};
+
+  // Performance counters (atomic, updated in callback)
+  alignas(64) mutable std::atomic<int> xrunCount_{0};
+
+  // AI Cover streaming pipeline
+  std::atomic<bool> aiCoverEnabled_{false};
+  std::unique_ptr<AiCoverPipeline> aiCoverPipeline_;
 
   PaStream* paOutputStream_ = nullptr;
 

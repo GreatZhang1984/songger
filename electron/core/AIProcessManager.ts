@@ -1,12 +1,30 @@
-import { spawn, ChildProcess } from 'child_process'
+import { spawn, ChildProcess, execSync } from 'child_process'
 import { app } from 'electron'
 import { join } from 'path'
+import { existsSync } from 'fs'
+
+function findPythonExe(): string {
+  if (process.platform === 'win32') {
+    for (const cmd of ['py', 'python', 'python3']) {
+      try {
+        const out = execSync(`where.exe ${cmd}`, { encoding: 'utf-8' }).trim().split('\r\n')[0]
+        if (out) return out
+      } catch {}
+    }
+  } else {
+    for (const cmd of ['python3', 'python']) {
+      try { if (execSync(`which ${cmd}`, { encoding: 'utf-8' }).trim()) return cmd } catch {}
+    }
+  }
+  return process.platform === 'win32' ? 'python' : 'python3'
+}
 
 export type ServiceName = 'demucs' | 'gptsovits' | 'rvc'
 export type ServiceState = 'idle' | 'starting' | 'ready' | 'error'
 
 interface ServiceConfig {
   exeName: string
+  scriptName: string  // Python script fallback name (e.g. demucs_service.py)
   args: string[]
   port: number
   healthPath: string
@@ -16,6 +34,7 @@ interface ServiceConfig {
 const SERVICE_CONFIG: Record<ServiceName, ServiceConfig> = {
   demucs: {
     exeName: 'songger_demucs.exe',
+    scriptName: 'demucs_service.py',
     args: [],
     port: 0, // Demucs 为命令行工具，无常驻服务端口
     healthPath: '',
@@ -23,6 +42,7 @@ const SERVICE_CONFIG: Record<ServiceName, ServiceConfig> = {
   },
   gptsovits: {
     exeName: 'songger_gptsovits.exe',
+    scriptName: 'gptsovits_service.py',
     args: ['--port', '9872'],
     port: 9872,
     healthPath: '/',
@@ -30,6 +50,7 @@ const SERVICE_CONFIG: Record<ServiceName, ServiceConfig> = {
   },
   rvc: {
     exeName: 'songger_rvc.exe',
+    scriptName: 'rvc_service.py',
     args: ['--port', '9873'],
     port: 9873,
     healthPath: '/',
@@ -55,9 +76,12 @@ export class AIProcessManager {
   // 显存互斥锁：GPT-SoVITS 和 RVC 不能同时加载
   private gpuLock: ServiceName | null = null
 
-  private basePath = app.isPackaged
-    ? join(process.resourcesPath, 'ai-services')
-    : join(__dirname, '../../ai-services')
+  private getBasePath(): string {
+    // In dev mode, __dirname is dist-electron/, so ../ goes to project root
+    return app.isPackaged
+      ? join(process.resourcesPath, 'ai-services')
+      : join(__dirname, '../ai-services')
+  }
 
   constructor() {
     app.on('before-quit', () => this.stopAll())
@@ -80,11 +104,24 @@ export class AIProcessManager {
     this.emitStatusChange(service)
 
     const config = SERVICE_CONFIG[service]
-    const exePath = join(this.basePath, config.exeName)
+    const basePath = this.getBasePath()
+    let exePath = join(basePath, config.exeName)
+    let args = config.args
+
+    // Dev mode fallback: if .exe doesn't exist, try Python script
+    if (!existsSync(exePath)) {
+      const pythonExe = findPythonExe()
+      const scriptPath = join(basePath, config.scriptName)
+      if (existsSync(scriptPath)) {
+        exePath = pythonExe
+        args = [scriptPath, ...config.args]
+        console.log(`[AIProcessManager] ${service} exe not found, falling back to Python script: ${scriptPath}`)
+      }
+    }
 
     try {
-      const proc = spawn(exePath, config.args, {
-        cwd: this.basePath,
+      const proc = spawn(exePath, args, {
+        cwd: basePath,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       })

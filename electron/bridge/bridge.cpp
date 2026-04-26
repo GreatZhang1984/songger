@@ -10,10 +10,21 @@ namespace {
 extern "C" {
 
 int audio_init(int sampleRate, int bufferSize) {
-  g_engine = std::make_unique<songger::AudioEngine>();
+  if (!g_engine) {
+    g_engine = std::make_unique<songger::AudioEngine>();
+  }
+  // Preserve existing device config and accompaniment data
+  int savedInput = g_engine->getConfig().inputDeviceId;
+  int savedOutput = g_engine->getConfig().outputDeviceId;
+  bool savedExclusive = g_engine->getConfig().wasapiExclusive;
+
+  g_engine->shutdown();
   songger::AudioEngineConfig config;
   config.sampleRate = sampleRate;
   config.bufferSize = bufferSize;
+  config.inputDeviceId = savedInput;
+  config.outputDeviceId = savedOutput;
+  config.wasapiExclusive = savedExclusive;
   return g_engine->init(config) ? 0 : -1;
 }
 
@@ -45,11 +56,20 @@ int audio_set_output_device(int deviceId) {
   return g_engine->setOutputDevice(deviceId) ? 0 : -1;
 }
 
-void audio_start(void) {
+void audio_set_wasapi_exclusive(int enable) {
+  if (!g_engine) return;
+  g_engine->setWasapiExclusive(enable != 0);
+  printf("[bridge] audio_set_wasapi_exclusive(%d)\n", enable);
+}
+
+int audio_start(void) {
   if (g_engine) {
     bool ok = g_engine->startStream();
     printf("[bridge] audio_start() -> %s\n", ok ? "OK" : "FAILED");
+    fflush(stdout);
+    return ok ? 0 : -1;
   }
+  return -1;
 }
 
 void audio_stop(void) {
@@ -72,7 +92,14 @@ void set_track_volume(int trackId, float volume) {
 }
 
 void load_accompaniment(const char* wavPath) {
-  if (g_engine) g_engine->loadAccompaniment(wavPath);
+  printf("[bridge] load_accompaniment called, g_engine=%p\n", (void*)g_engine.get());
+  fflush(stdout);
+  if (g_engine) {
+    g_engine->loadAccompaniment(wavPath);
+  } else {
+    printf("[bridge] load_accompaniment: g_engine is null!\n");
+    fflush(stdout);
+  }
 }
 
 void set_delay_compensation(int trackId, int ms) {
@@ -84,12 +111,38 @@ long long get_playback_position_ms(void) {
   return g_engine->getPlaybackPositionMs();
 }
 
+void get_rms_levels(float* levels) {
+  if (!g_engine || !levels) return;
+  g_engine->getRmsLevels(levels);
+}
+
+void get_audio_stats(AudioStats* out) {
+  if (!g_engine || !out) return;
+  auto stats = g_engine->getStats();
+  out->xrunCount = stats.xrunCount;
+  out->inputLatencyMs = stats.inputLatencyMs;
+  out->outputLatencyMs = stats.outputLatencyMs;
+  out->totalLatencyMs = stats.totalLatencyMs;
+  out->bufferSize = stats.bufferSize;
+  out->sampleRate = stats.sampleRate;
+}
+
+void set_ai_cover_enabled(int enable) {
+  if (!g_engine) return;
+  g_engine->setAiCoverEnabled(enable != 0);
+  printf("[bridge] set_ai_cover_enabled(%d)\n", enable);
+}
+
 void set_device_change_callback(void (*cb)(int event)) {
   (void)cb;
+  // TODO: Implement device change notification via Pa_SetStreamFinishedCallback
+  // or poll in main thread.
 }
 
 void set_time_callback(void (*cb)(long long posMs)) {
   (void)cb;
+  // NOTE: Real-time callback to JS is forbidden in PortAudio callback.
+  // The main thread polls get_playback_position_ms() instead.
 }
 
 } // extern "C"

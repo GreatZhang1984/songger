@@ -20,6 +20,18 @@
           <span>{{ (config.pitch?.intensity ?? 0.5).toFixed(2) }}</span>
         </div>
         <div class="field">
+          <label>音阶类型</label>
+          <select
+            :value="config.pitch?.scaleType ?? 0"
+            @change="updatePitch('scaleType', +($event.target as HTMLSelectElement).value)"
+          >
+            <option :value="0">半音阶（自由）</option>
+            <option :value="1">C 大调</option>
+            <option :value="2">A 小调</option>
+            <option :value="3">自定义</option>
+          </select>
+        </div>
+        <div class="field">
           <label>移调（半音）</label>
           <input
             type="range"
@@ -29,7 +41,39 @@
             :value="config.pitch?.transpose ?? 0"
             @input="updatePitch('transpose', +($event.target as HTMLInputElement).value)"
           />
-          <span>{{ config.pitch?.transpose ?? 0 }}</span>
+          <span>{{ (config.pitch?.transpose ?? 0) > 0 ? '+' + (config.pitch?.transpose ?? 0) : (config.pitch?.transpose ?? 0) }}</span>
+        </div>
+        <div class="field">
+          <label>延迟补偿（ms）</label>
+          <input
+            type="range"
+            min="0"
+            max="200"
+            step="5"
+            :value="config.audio?.delayCompensationMs ?? 0"
+            @input="updateAudio('delayCompensationMs', +($event.target as HTMLInputElement).value)"
+          />
+          <span>{{ config.audio?.delayCompensationMs ?? 0 }} ms</span>
+        </div>
+        <div class="field">
+          <label>缓冲区大小</label>
+          <select
+            :value="config.audio?.bufferSize ?? 128"
+            @change="updateAudio('bufferSize', +($event.target as HTMLSelectElement).value)"
+          >
+            <option :value="64">64 (极低延迟)</option>
+            <option :value="128">128 (推荐)</option>
+            <option :value="256">256 (稳定)</option>
+            <option :value="512">512 (高稳定)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>WASAPI 独占模式</label>
+          <input
+            type="checkbox"
+            :checked="config.audio?.wasapiExclusive ?? false"
+            @change="updateAudio('wasapiExclusive', ($event.target as HTMLInputElement).checked)"
+          />
         </div>
       </section>
 
@@ -92,12 +136,14 @@
 
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
+import { useAudioStore } from '@/stores/audioStore'
 import type { SonggerConfig } from '@/types/app'
 
 const config = ref<Partial<SonggerConfig>>({})
 const appDataPath = ref('')
 const logsPath = ref('')
 const uptimeMs = ref(0)
+const audioStore = useAudioStore()
 
 const uptimeText = computed(() => {
   const s = Math.floor(uptimeMs.value / 1000)
@@ -120,6 +166,20 @@ async function updatePitch(key: 'intensity' | 'scaleType' | 'transpose', value: 
   const pitch = { ...(config.value.pitch ?? { intensity: 0.5, scaleType: 0, transpose: 0 }), [key]: value }
   config.value = { ...config.value, pitch }
   await window.electronAPI.setConfig('pitch', pitch)
+
+  // Sync to audio engine in real-time if running
+  if (key === 'intensity') audioStore.pitchIntensity = value
+  if (key === 'scaleType') audioStore.pitchScaleType = value
+  if (key === 'transpose') audioStore.pitchTranspose = value
+  if (audioStore.isRunning) {
+    await audioStore.setPitchParams(audioStore.pitchIntensity, audioStore.pitchScaleType, audioStore.pitchTranspose)
+  }
+}
+
+async function updateAudio(key: 'inputDeviceId' | 'outputDeviceId' | 'sampleRate' | 'bufferSize' | 'delayCompensationMs' | 'wasapiExclusive', value: unknown) {
+  const audio = { ...(config.value.audio ?? { inputDeviceId: -1, outputDeviceId: -1, sampleRate: 48000, bufferSize: 128, delayCompensationMs: 0, wasapiExclusive: false }), [key]: value }
+  config.value = { ...config.value, audio }
+  await window.electronAPI.setConfig('audio', audio)
 }
 
 async function updateAI(key: 'gpuEnabled' | 'float16' | 'maxVramGB', value: boolean | number) {
@@ -192,6 +252,21 @@ async function updateLyric(key: 'offsetMs' | 'sourcePriority', value: unknown) {
 }
 .field input[type="range"] {
   flex: 1;
+}
+.field input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #2d6cdf;
+}
+.field select {
+  flex: 1;
+  background: #252529;
+  color: #e8e8ec;
+  border: 1px solid #3a3a3e;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+  outline: none;
 }
 .field span {
   width: 50px;

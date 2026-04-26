@@ -23,7 +23,7 @@
         <SeparationProgress
           :status="separationStatus"
           :progress="projectStore.separationProgress"
-          detail="使用 Demucs 分离人声与伴奏..."
+          :detail="separationDetail"
           @cancel="onCancelSeparation"
         />
       </section>
@@ -55,17 +55,44 @@
         <section class="panel wide main-stage" @dblclick="showFullscreen = true">
           <LyricDisplay />
         </section>
-        <section class="panel wide controls-panel">
-          <div class="playback-controls">
-            <button class="primary" @click="togglePlay">
-              {{ isPlaying ? '⏸ 暂停' : '▶ 播放' }}
-            </button>
-            <button class="danger" @click="toggleLive" v-if="mode !== 'cover'">
-              {{ isLive ? '🔴 停止直播' : '⏺ 开启直播' }}
-            </button>
-            <button class="secondary" @click="reset">重置</button>
+        <section class="panel wide audio-panel">
+          <div class="audio-col">
+            <h3>音频设备</h3>
+            <DeviceSelector />
           </div>
-          <div class="track-mixer">
+          <div class="audio-col">
+            <h3>电平表</h3>
+            <VUMeter />
+          </div>
+        </section>
+        <section class="panel wide controls-panel">
+          <div class="col playback-col">
+            <div class="playback-controls">
+              <button class="primary" @click="togglePlay">
+                {{ isPlaying ? '⏸ 暂停' : '▶ 播放' }}
+              </button>
+              <button class="danger" @click="toggleLive" v-if="mode !== 'cover'">
+                {{ isLive ? '🔴 停止直播' : '⏺ 开启直播' }}
+              </button>
+              <button :class="audioStore.aiCoverEnabled ? 'danger' : 'secondary'" @click="toggleAiCover">
+                {{ audioStore.aiCoverEnabled ? '🎙 AI 跟唱中' : '🎙 AI 跟唱' }}
+              </button>
+              <button class="secondary" @click="reset">重置</button>
+            </div>
+            <div class="offset-control">
+              <label>歌词偏移</label>
+              <input
+                type="range"
+                min="-500"
+                max="500"
+                step="10"
+                :value="lyricsStore.offsetMs"
+                @input="lyricsStore.setOffset(+($event.target as HTMLInputElement).value)"
+              />
+              <span>{{ lyricsStore.offsetMs > 0 ? '+' : '' }}{{ lyricsStore.offsetMs }}ms</span>
+            </div>
+          </div>
+          <div class="col mixer-col">
             <div class="track" v-for="(vol, idx) in audioStore.trackVolumes" :key="idx">
               <label>{{ trackLabels[idx] }}</label>
               <input
@@ -79,6 +106,14 @@
               <span>{{ (vol * 100).toFixed(0) }}%</span>
             </div>
           </div>
+          <div class="col pitch-col">
+            <PitchControl
+              v-model:intensity="audioStore.pitchIntensity"
+              v-model:scale-type="audioStore.pitchScaleType"
+              v-model:transpose="audioStore.pitchTranspose"
+              :pitch-info="currentPitchInfo"
+            />
+          </div>
         </section>
       </template>
     </main>
@@ -87,6 +122,7 @@
       v-if="showFullscreen"
       :lrc-text="lyricsStore.rawLrc"
       :current-time-ms="lyricsStore.currentTimeMs"
+      :mode-text="modeText"
       @exit="showFullscreen = false"
     />
 
@@ -95,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useAudioStore } from '@/stores/audioStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useLyricsStore } from '@/stores/lyricsStore'
@@ -105,6 +141,9 @@ import VoiceCloneWizard from '@/components/flow/VoiceCloneWizard.vue'
 import LyricDisplay from '@/components/LyricDisplay.vue'
 import FullscreenLyric from '@/components/FullscreenLyric.vue'
 import ToastNotification from '@/components/ToastNotification.vue'
+import DeviceSelector from '@/components/DeviceSelector.vue'
+import VUMeter from '@/components/VUMeter.vue'
+import PitchControl from '@/components/PitchControl.vue'
 
 type Mode = 'cover' | 'follow' | 'live'
 
@@ -114,6 +153,7 @@ const projectStore = useProjectStore()
 const lyricsStore = useLyricsStore()
 
 const separationStatus = ref<'idle' | 'running' | 'done' | 'error'>('idle')
+const separationDetail = ref('使用 Demucs 分离人声与伴奏...')
 const artist = ref('')
 const title = ref('')
 const isPlaying = ref(false)
@@ -122,6 +162,25 @@ const showFullscreen = ref(false)
 const toastRef = ref<InstanceType<typeof ToastNotification>>()
 
 const trackLabels = ['修音人声', '伴奏', 'AI跟唱']
+
+// Parse artist/title from songName like "歌手 - 歌名"
+function parseSongInfo(songName: string): { artist: string, title: string } {
+  const match = songName.match(/^(.+?)\s*[-–—]\s*(.+)$/)
+  if (match) {
+    return { artist: match[1].trim(), title: match[2].trim() }
+  }
+  return { artist: '', title: songName.trim() }
+}
+
+// Real-time pitch correction info from bridge.dll (TODO: wire via IPC)
+const currentPitchInfo = ref({ detectedHz: 0, targetHz: 0, deviationCents: 0 })
+
+// Watch pitch params and sync to audio engine
+watch(() => [audioStore.pitchIntensity, audioStore.pitchScaleType, audioStore.pitchTranspose], async ([intensity, scaleType, transpose]: number[]) => {
+  if (audioStore.isRunning) {
+    await audioStore.setPitchParams(intensity as number, scaleType as number, transpose as number)
+  }
+}, { immediate: false })
 
 const modeText = computed(() => ({
   cover: 'AI 代唱',
@@ -135,40 +194,113 @@ const isReady = computed(() => {
   return p && p.noVocalsPath && lyricsStore.rawLrc
 })
 
-// 模拟播放时钟（Phase 2 替换为 PortAudio 硬件时钟 IPC）
-let playTimer: ReturnType<typeof setInterval> | null = null
-
-function startClock() {
-  if (playTimer) return
-  playTimer = setInterval(() => {
-    lyricsStore.currentTimeMs += 100
-  }, 100)
-}
-
-function stopClock() {
-  if (playTimer) {
-    clearInterval(playTimer)
-    playTimer = null
+// Auto-fill artist/title when separation completes
+watch(() => currentProject.value?.noVocalsPath, (hasPath, oldHasPath) => {
+  if (hasPath && !oldHasPath && currentProject.value) {
+    const info = parseSongInfo(currentProject.value.songName)
+    if (!artist.value) artist.value = info.artist
+    if (!title.value) title.value = info.title
   }
-}
+})
+
+// Listen to audio clock from main process (PortAudio hardware time)
+onMounted(() => {
+  audioStore.loadDevices()
+  audioStore.setupRmsListener()
+  audioStore.setupStatsListener()
+
+  // Ensure project data is loaded if currentProjectId is set
+  if (projectStore.currentProjectId && !currentProject.value) {
+    window.electronAPI.getProject(projectStore.currentProjectId).then(project => {
+      if (project) {
+        projectStore.projects.push(project)
+      }
+    }).catch(() => {})
+  }
+
+  // If current project already has lyrics saved, auto-load them
+  const p = currentProject.value
+  if (p?.lrcPath && !lyricsStore.rawLrc) {
+    lyricsStore.importLyric(p.lrcPath).catch(() => {})
+  }
+  // If current project already has accompaniment, auto-load it
+  if (p?.noVocalsPath) {
+    audioStore.loadAccompaniment(p.noVocalsPath).catch(() => {})
+  }
+
+  window.electronAPI.onAudioTick((posMs: number) => {
+    if (isPlaying.value) {
+      lyricsStore.currentTimeMs = posMs
+    }
+  })
+  window.electronAPI.onSeparationProgress((data: { projectId: string, progress: number, done?: boolean, error?: string, noVocalsPath?: string, vocalsPath?: string }) => {
+    if (data.projectId !== projectStore.currentProjectId) return
+    if (data.error) {
+      separationStatus.value = 'error'
+      separationDetail.value = `错误: ${data.error}`
+      projectStore.updateProjectStatus(data.projectId, 'error')
+      toastRef.value?.show(`分离失败: ${data.error}`, 'error')
+    } else if (data.done) {
+      separationStatus.value = 'done'
+      separationDetail.value = '人声分离完成'
+      projectStore.separationProgress = 100
+      projectStore.updateProjectField(data.projectId, 'noVocalsPath', data.noVocalsPath)
+      projectStore.updateProjectField(data.projectId, 'vocalsPath', data.vocalsPath)
+      projectStore.updateProjectStatus(data.projectId, 'ready')
+      toastRef.value?.show('人声分离完成', 'success')
+      // Load accompaniment into audio engine
+      if (data.noVocalsPath) {
+        audioStore.loadAccompaniment(data.noVocalsPath)
+      }
+    } else {
+      projectStore.separationProgress = data.progress
+    }
+  })
+})
+
+onUnmounted(() => {
+  window.electronAPI.removeAllListeners('audio:tick')
+  window.electronAPI.removeAllListeners('audio:rms-levels')
+  window.electronAPI.removeAllListeners('audio:stats')
+  window.electronAPI.removeAllListeners('ai:separation-progress')
+  audioStore.stopAudio()
+})
 
 async function onImport(filePath: string) {
   try {
     separationStatus.value = 'running'
-    await projectStore.importSong(filePath)
+    separationDetail.value = '使用 Demucs 分离人声与伴奏...'
+    projectStore.separationProgress = 0
+
+    // Detect if file needs conversion (e.g. KGG / KGMA)
+    const ext = filePath.split('.').pop()?.toLowerCase()
+    let finalPath = filePath
+
+    if (ext === 'kgg' || ext === 'kgma') {
+      toastRef.value?.show(`检测到 ${ext.toUpperCase()} 格式，正在转换...`, 'info')
+      const convertResult = await window.electronAPI.convertAudio(filePath)
+      if (!convertResult.success) {
+        separationStatus.value = 'error'
+        separationDetail.value = convertResult.error || `${ext.toUpperCase()} 转换失败`
+        toastRef.value?.show(convertResult.error || `${ext.toUpperCase()} 转换失败`, 'error')
+        return
+      }
+      finalPath = convertResult.output
+      toastRef.value?.show(`${ext.toUpperCase()} 转换成功`, 'success')
+    }
+
+    await projectStore.importSong(finalPath)
     toastRef.value?.show('歌曲导入成功，开始分离人声...', 'success')
 
-    // TODO: Phase 3 启动真实的 Demucs 分离
-    // 模拟分离完成
-    setTimeout(() => {
-      projectStore.updateProjectField(projectStore.currentProjectId!, 'noVocalsPath', 'mock/no_vocals.wav')
-      projectStore.updateProjectField(projectStore.currentProjectId!, 'vocalsPath', 'mock/vocals.wav')
-      projectStore.updateProjectStatus(projectStore.currentProjectId!, 'ready')
-      separationStatus.value = 'done'
-      toastRef.value?.show('人声分离完成', 'success')
-    }, 3000)
+    // Start real Demucs separation
+    const project = projectStore.currentProject
+    if (project) {
+      const outputDir = await window.electronAPI.getAppDataPath() + '/projects/' + project.projectId
+      await window.electronAPI.startSeparation(project.projectId, finalPath, outputDir)
+    }
   } catch (e: any) {
     separationStatus.value = 'error'
+    separationDetail.value = e.message || '导入失败'
     toastRef.value?.show(e.message || '导入失败', 'error')
   }
 }
@@ -183,53 +315,103 @@ async function fetchLyric() {
   const ok = await lyricsStore.fetchLyric(artist.value, title.value)
   if (ok) {
     toastRef.value?.show('歌词获取成功', 'success')
+    // Save lyrics to project for persistence
+    const p = currentProject.value
+    if (p && lyricsStore.rawLrc) {
+      await window.electronAPI.saveProjectLyric(p.projectId, lyricsStore.rawLrc)
+    }
   } else {
     toastRef.value?.show('自动获取歌词失败，请手动导入', 'warn')
   }
 }
 
 async function importLrc() {
-  // TODO: 打开系统文件选择器
-  toastRef.value?.show('请使用文件选择器导入 LRC 文件', 'info')
-}
-
-function togglePlay() {
-  isPlaying.value = !isPlaying.value
-  if (isPlaying.value) {
-    startClock()
-  } else {
-    stopClock()
+  try {
+    const result = await window.electronAPI.openFileDialog({
+      filters: [{ name: 'LRC 歌词', extensions: ['lrc'] }],
+      properties: ['openFile']
+    })
+    if (!result.canceled && result.filePaths.length > 0) {
+      const ok = await lyricsStore.importLyric(result.filePaths[0])
+      if (ok) {
+        toastRef.value?.show('歌词导入成功', 'success')
+        // Save imported lyrics to project for persistence
+        const p = currentProject.value
+        if (p && lyricsStore.rawLrc) {
+          await window.electronAPI.saveProjectLyric(p.projectId, lyricsStore.rawLrc)
+        }
+      }
+    }
+  } catch (e) {
+    toastRef.value?.show('导入歌词失败', 'error')
   }
 }
 
-function toggleLive() {
-  isLive.value = !isLive.value
-  if (isLive.value && !isPlaying.value) {
-    isPlaying.value = true
-    startClock()
+async function togglePlay() {
+  console.log('[togglePlay] clicked, current isPlaying:', isPlaying.value)
+  const next = !isPlaying.value
+  if (next) {
+    try {
+      const ok = await audioStore.startAudio()
+      if (ok) {
+        isPlaying.value = true
+        console.log('[togglePlay] audio started successfully')
+      } else {
+        toastRef.value?.show('音频启动失败，请检查设备设置', 'error')
+        console.error('[togglePlay] audioStore.startAudio() returned false')
+      }
+    } catch (e: any) {
+      toastRef.value?.show(`音频启动异常: ${e.message}`, 'error')
+      console.error('[togglePlay] audioStore.startAudio() threw:', e)
+    }
+  } else {
+    try {
+      await audioStore.stopAudio()
+      isPlaying.value = false
+      console.log('[togglePlay] audio stopped')
+    } catch (e: any) {
+      console.error('[togglePlay] audioStore.stopAudio() threw:', e)
+      isPlaying.value = false
+    }
+  }
+}
+
+async function toggleLive() {
+  const next = !isLive.value
+  if (next && !isPlaying.value) {
+    try {
+      const ok = await audioStore.startAudio()
+      if (ok) {
+        isPlaying.value = true
+        isLive.value = true
+      } else {
+        toastRef.value?.show('音频启动失败，无法开启直播', 'error')
+        return
+      }
+    } catch (e: any) {
+      toastRef.value?.show(`直播启动异常: ${e.message}`, 'error')
+      return
+    }
+  } else {
+    isLive.value = next
   }
   toastRef.value?.show(isLive.value ? '直播已开启' : '直播已停止', 'info')
 }
 
+async function toggleAiCover() {
+  const enable = !audioStore.aiCoverEnabled
+  await audioStore.setAiCoverEnabled(enable)
+  toastRef.value?.show(enable ? 'AI 跟唱已开启' : 'AI 跟唱已关闭', 'info')
+}
+
 function reset() {
-  stopClock()
   isPlaying.value = false
   isLive.value = false
   lyricsStore.currentTimeMs = 0
   projectStore.currentProjectId = null
   lyricsStore.clear()
+  audioStore.stopAudio()
 }
-
-onMounted(() => {
-  // 监听音频时钟（Phase 2 真实实现）
-  // window.electronAPI.onAudioTick((posMs: number) => {
-  //   lyricsStore.currentTimeMs = posMs
-  // })
-})
-
-onUnmounted(() => {
-  stopClock()
-})
 </script>
 
 <style scoped>
@@ -343,11 +525,41 @@ onUnmounted(() => {
 .controls-panel {
   display: flex;
   gap: 24px;
-  align-items: center;
+  align-items: flex-start;
+}
+.controls-panel .col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.playback-col {
+  min-width: 200px;
 }
 .playback-controls {
   display: flex;
   gap: 10px;
+  flex-wrap: wrap;
+}
+.offset-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.offset-control label {
+  font-size: 12px;
+  color: #888;
+  width: 56px;
+  flex-shrink: 0;
+}
+.offset-control input[type="range"] {
+  flex: 1;
+}
+.offset-control span {
+  font-size: 12px;
+  color: #aaa;
+  width: 50px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 button.primary {
   background: #2d6cdf;
@@ -376,27 +588,47 @@ button.secondary {
   font-size: 14px;
   cursor: pointer;
 }
-.track-mixer {
+.mixer-col {
   display: flex;
   gap: 20px;
   flex: 1;
 }
-.track {
+.mixer-col .track {
   display: flex;
   flex-direction: column;
   gap: 6px;
   flex: 1;
 }
-.track label {
+.mixer-col .track label {
   font-size: 12px;
   color: #888;
 }
-.track input[type="range"] {
+.mixer-col .track input[type="range"] {
   width: 100%;
 }
-.track span {
+.mixer-col .track span {
   font-size: 12px;
   color: #aaa;
   text-align: right;
+}
+.pitch-col {
+  flex: 1;
+  min-width: 240px;
+}
+.audio-panel {
+  display: flex;
+  gap: 24px;
+}
+.audio-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.audio-col h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #aaa;
 }
 </style>

@@ -6,3 +6,16 @@ build
 .env
 .DS_Store
 out
+
+# Toolchains and archives
+zig-windows-x86_64-0.14.0/
+zig.zip
+mingw.7z
+# AI model repos (large)
+ai-services/GPT-SoVITS/
+ai-services/RVC/
+# Build artifacts
+electron/bridge/build_test/
+# Logs
+rvc_err.txt
+rvc_out.txt
