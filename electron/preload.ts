@@ -6,6 +6,8 @@ const electronAPI = {
   setConfig: (key: string, value: unknown) => ipcRenderer.invoke('system:set-config', key, value),
   getAppDataPath: () => ipcRenderer.invoke('system:get-app-data-path'),
   getLogsPath: () => ipcRenderer.invoke('system:get-logs-path'),
+  checkGpu: () => ipcRenderer.invoke('system:check-gpu'),
+  getVramUsage: () => ipcRenderer.invoke('system:get-vram-usage'),
 
   // dialog:*
   openFileDialog: (options?: { filters?: Electron.FileFilter[], properties?: ('openFile' | 'openDirectory' | 'multiSelections')[] }) =>
@@ -48,8 +50,21 @@ const electronAPI = {
   // ai:separation
   startSeparation: (projectId: string, inputPath: string, outputDir: string) =>
     ipcRenderer.invoke('ai:start-separation', projectId, inputPath, outputDir),
+  cancelSeparation: (projectId: string) =>
+    ipcRenderer.invoke('ai:cancel-separation', projectId),
   onSeparationProgress: (callback: (data: { projectId: string, progress: number, done?: boolean, error?: string, noVocalsPath?: string, vocalsPath?: string }) => void) =>
     ipcRenderer.on('ai:separation-progress', (_event, data) => callback(data)),
+
+  // model:*
+  checkModels: () => ipcRenderer.invoke('model:check'),
+  startModelDownload: () => ipcRenderer.invoke('model:start-download'),
+  cancelModelDownload: () => ipcRenderer.invoke('model:cancel-download'),
+  onModelDownloadProgress: (callback: (data: { name: string, downloaded: number, total: number }) => void) =>
+    ipcRenderer.on('model:download-progress', (_event, data) => callback(data)),
+  onModelDownloadDone: (callback: () => void) =>
+    ipcRenderer.on('model:download-done', (_event) => callback()),
+  onModelDownloadError: (callback: (error: string) => void) =>
+    ipcRenderer.on('model:download-error', (_event, error: string) => callback(error)),
 
   // lyric:*
   fetchLyric: (artist: string, title: string) => ipcRenderer.invoke('lyric:fetch', artist, title),
@@ -68,6 +83,7 @@ const electronAPI = {
   saveRecording: (data: Uint8Array, filename: string) =>
     ipcRenderer.invoke('voice:save-recording', data, filename),
   listVoices: () => ipcRenderer.invoke('voice:list'),
+  deleteVoice: (voiceId: string) => ipcRenderer.invoke('voice:delete', voiceId),
 
   // audio:convert
   convertAudio: (inputPath: string) =>

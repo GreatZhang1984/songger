@@ -578,8 +578,32 @@ int AudioEngine::paOutputCallback(const void* inputBuffer, void* outputBuffer,
   }
 
   // 1. Write microphone input to micRing (for pitch correction thread)
+  //    Apply noise gate: if input energy < threshold, output silence
   if (in && engine->micRing_) {
-    engine->micRing_->write(in, framesPerBuffer);
+    float gateThreshDb = engine->noiseGateThresholdDb_.load(std::memory_order_relaxed);
+    float inputRmsDb = computeRmsDb(in, framesPerBuffer);
+
+    // Smooth envelope follower for gate (attack ~1ms, release ~50ms)
+    float target = (inputRmsDb > gateThreshDb) ? 1.0f : 0.0f;
+    float coeff = (target > engine->noiseGateEnvelope_) ? 0.9f : 0.995f;
+    engine->noiseGateEnvelope_ = engine->noiseGateEnvelope_ * coeff + target * (1.0f - coeff);
+
+    bool gateOpen = engine->noiseGateEnvelope_ > 0.01f;
+    engine->noiseGateOpen_.store(gateOpen, std::memory_order_relaxed);
+
+    if (gateOpen) {
+      // Gate open: pass audio with envelope gain for smooth transitions
+      float gain = engine->noiseGateEnvelope_;
+      float gatedBuf[256];
+      for (unsigned long i = 0; i < framesPerBuffer && i < 256; i++) {
+        gatedBuf[i] = in[i] * gain;
+      }
+      engine->micRing_->write(gatedBuf, framesPerBuffer);
+    } else {
+      // Gate closed: write silence
+      float silence[256] = {};
+      engine->micRing_->write(silence, framesPerBuffer);
+    }
   }
 
   // 2. Mix output: corrected vocal + accompaniment + AI cover

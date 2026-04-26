@@ -133,6 +133,12 @@ void set_ai_cover_enabled(int enable) {
   printf("[bridge] set_ai_cover_enabled(%d)\n", enable);
 }
 
+void set_noise_gate_threshold(float thresholdDb) {
+  if (!g_engine) return;
+  g_engine->setNoiseGateThreshold(thresholdDb);
+  printf("[bridge] set_noise_gate_threshold(%.1f dB)\n", thresholdDb);
+}
+
 void set_device_change_callback(void (*cb)(int event)) {
   (void)cb;
   // TODO: Implement device change notification via Pa_SetStreamFinishedCallback

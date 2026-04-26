@@ -65,6 +65,9 @@ public:
   void setAiCoverEnabled(bool enable);
   bool isAiCoverEnabled() const { return aiCoverEnabled_.load(); }
 
+  // Noise gate
+  void setNoiseGateThreshold(float thresholdDb) { noiseGateThresholdDb_.store(thresholdDb, std::memory_order_relaxed); }
+
   // Performance stats
   struct Stats {
     int xrunCount = 0;          // Total xruns (underflow + overflow)
@@ -92,6 +95,11 @@ private:
 
   float trackVolumes_[3] = {1.0f, 1.0f, 1.0f};
   int delayCompensationMs_[3] = {0, 0, 0};
+
+  // Noise gate state (applied to mic input before pitch correction)
+  std::atomic<float> noiseGateThresholdDb_{-50.0f};  // Gate opens above this level
+  std::atomic<bool> noiseGateOpen_{false};
+  float noiseGateEnvelope_ = 0.0f;  // Smoothed envelope for gate
 
   std::unique_ptr<RingBuffer> micRing_;
   std::unique_ptr<RingBuffer> correctedRing_;

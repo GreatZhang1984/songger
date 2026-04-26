@@ -56,6 +56,8 @@ BRIDGE_API void get_audio_stats(AudioStats* out);
 
 BRIDGE_API void set_ai_cover_enabled(int enable);
 
+BRIDGE_API void set_noise_gate_threshold(float thresholdDb);
+
 BRIDGE_API void set_device_change_callback(void (*cb)(int event));
 BRIDGE_API void set_time_callback(void (*cb)(long long posMs));
 

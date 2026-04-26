@@ -4,9 +4,10 @@
       <router-link to="/">← 返回</router-link>
       <h1>{{ modeText }}</h1>
       <div class="mode-switch">
-        <button :class="{ active: mode === 'cover' }" @click="mode = 'cover'">AI 代唱</button>
-        <button :class="{ active: mode === 'follow' }" @click="mode = 'follow'">AI 跟唱</button>
-        <button :class="{ active: mode === 'live' }" @click="mode = 'live'">纯修音直播</button>
+        <button :class="{ active: mode === 'cover' }" :disabled="aiStore.isSwitchingMode || isLive" @click="switchMode('cover')">AI 代唱</button>
+        <button :class="{ active: mode === 'follow' }" :disabled="aiStore.isSwitchingMode || isLive" @click="switchMode('follow')">AI 跟唱</button>
+        <button :class="{ active: mode === 'live' }" :disabled="aiStore.isSwitchingMode || isLive" @click="switchMode('live')">纯修音直播</button>
+        <span v-if="aiStore.isSwitchingMode" class="switching-hint">切换中...</span>
       </div>
     </header>
 
@@ -135,6 +136,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useAudioStore } from '@/stores/audioStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useLyricsStore } from '@/stores/lyricsStore'
+import { useAIStore } from '@/stores/aiStore'
 import SongImporter from '@/components/flow/SongImporter.vue'
 import SeparationProgress from '@/components/flow/SeparationProgress.vue'
 import VoiceCloneWizard from '@/components/flow/VoiceCloneWizard.vue'
@@ -151,6 +153,7 @@ const mode = ref<Mode>('cover')
 const audioStore = useAudioStore()
 const projectStore = useProjectStore()
 const lyricsStore = useLyricsStore()
+const aiStore = useAIStore()
 
 const separationStatus = ref<'idle' | 'running' | 'done' | 'error'>('idle')
 const separationDetail = ref('使用 Demucs 分离人声与伴奏...')
@@ -342,6 +345,10 @@ async function onImport(filePath: string) {
 }
 
 function onCancelSeparation() {
+  const p = currentProject.value
+  if (p) {
+    window.electronAPI.cancelSeparation(p.projectId).catch(() => {})
+  }
   separationStatus.value = 'idle'
   toastRef.value?.show('已取消分离', 'info')
 }
@@ -440,6 +447,16 @@ async function toggleAiCover() {
   toastRef.value?.show(enable ? 'AI 跟唱已开启' : 'AI 跟唱已关闭', 'info')
 }
 
+async function switchMode(newMode: Mode) {
+  if (newMode === mode.value) return
+  if (isLive.value) {
+    toastRef.value?.show('直播中无法切换模式，请先停止直播', 'warn')
+    return
+  }
+  mode.value = newMode
+  await aiStore.switchMode(newMode)
+}
+
 function reset() {
   isPlaying.value = false
   isLive.value = false
@@ -491,6 +508,15 @@ function reset() {
   background: #2d6cdf;
   color: #fff;
   border-color: #2d6cdf;
+}
+.mode-switch button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.switching-hint {
+  font-size: 12px;
+  color: #ffaa00;
+  align-self: center;
 }
 .content {
   flex: 1;

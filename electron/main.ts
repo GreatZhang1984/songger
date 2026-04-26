@@ -35,6 +35,9 @@ let audioConfig = {
 // AI Cover streaming process
 let rvcStreamingProc: ReturnType<typeof import('child_process').spawn> | null = null
 
+// Separation process tracking (for cancel support)
+const separationProcs: Map<string, ReturnType<typeof import('child_process').spawn>> = new Map()
+
 function getAiServicesBasePath(): string {
   if (app.isPackaged) {
     return join(process.resourcesPath, 'ai-services')
@@ -709,6 +712,9 @@ ipcMain.handle('ai:start-separation', async (_event, projectId: string, inputPat
       stdio: ['ignore', 'pipe', 'pipe']
     })
 
+    // Track process for cancel support
+    separationProcs.set(projectId, proc)
+
     let noVocalsPath = ''
     let vocalsPath = ''
     let hasOutput = false
@@ -757,6 +763,7 @@ ipcMain.handle('ai:start-separation', async (_event, projectId: string, inputPat
     })
 
     proc.on('exit', (code: number | null) => {
+      separationProcs.delete(projectId)
       if (code !== 0 && !hasOutput) {
         logger.error('[demucs] Process exited with code', code, 'and no output')
         mainWindow?.webContents.send('ai:separation-progress', { projectId, progress: 0, error: `进程异常退出 (code ${code})` })
@@ -778,7 +785,23 @@ ipcMain.handle('lyric:import', async (_event, filePath: string) => {
   return lyricService?.importFromFile(filePath) ?? null
 })
 ipcMain.handle('lyric:clear-cache', async () => {
-  return true
+  try {
+    const cacheDir = StorageManager.lyricsCachePath
+    if (existsSync(cacheDir)) {
+      const files = readdirSync(cacheDir)
+      for (const f of files) {
+        try {
+          const { unlinkSync } = require('fs')
+          unlinkSync(join(cacheDir, f))
+        } catch { /* ignore individual file errors */ }
+      }
+      logger.info(`[IPC] lyric:clear-cache cleared ${files.length} files`)
+    }
+    return true
+  } catch (e) {
+    logger.error('[IPC] lyric:clear-cache failed:', e)
+    return false
+  }
 })
 
 // --- voice:* ---
@@ -832,4 +855,155 @@ ipcMain.handle('project:update', async (_event, projectId: string, patch: Record
 })
 ipcMain.handle('project:save-lyric', async (_event, projectId: string, lrcText: string) => {
   return projectManager?.saveLyric(projectId, lrcText) ?? null
+})
+
+// --- ai:cancel-separation ---
+ipcMain.handle('ai:cancel-separation', async (_event, projectId: string) => {
+  const proc = separationProcs.get(projectId)
+  if (!proc || proc.killed) {
+    separationProcs.delete(projectId)
+    return true
+  }
+  try {
+    proc.kill('SIGTERM')
+    setTimeout(() => {
+      if (!proc.killed) proc.kill('SIGKILL')
+    }, 3000)
+    separationProcs.delete(projectId)
+    mainWindow?.webContents.send('ai:separation-progress', { projectId, progress: 0, error: '已取消' })
+    logger.info('[IPC] ai:cancel-separation:', projectId)
+    return true
+  } catch (e) {
+    logger.error('[IPC] ai:cancel-separation failed:', e)
+    return false
+  }
+})
+
+// --- system:check-gpu ---
+ipcMain.handle('system:check-gpu', async () => {
+  try {
+    const { execSync } = require('child_process')
+    const output = execSync(
+      'nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits',
+      { encoding: 'utf-8', timeout: 5000 }
+    ).trim()
+    if (output) {
+      const parts = output.split(',').map((s: string) => s.trim())
+      return {
+        available: true,
+        name: parts[0] || 'NVIDIA GPU',
+        totalMB: parseInt(parts[1]) || 0
+      }
+    }
+    return { available: false, name: '', totalMB: 0 }
+  } catch {
+    logger.info('[IPC] system:check-gpu: nvidia-smi not available, no GPU detected')
+    return { available: false, name: '', totalMB: 0 }
+  }
+})
+
+// --- system:get-vram-usage ---
+ipcMain.handle('system:get-vram-usage', async () => {
+  try {
+    const { execSync } = require('child_process')
+    const output = execSync(
+      'nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits',
+      { encoding: 'utf-8', timeout: 5000 }
+    ).trim()
+    if (output) {
+      const parts = output.split(',').map((s: string) => s.trim())
+      return {
+        usedMB: parseInt(parts[0]) || 0,
+        totalMB: parseInt(parts[1]) || 0
+      }
+    }
+    return { usedMB: 0, totalMB: 0 }
+  } catch {
+    return { usedMB: 0, totalMB: 0 }
+  }
+})
+
+// --- voice:delete ---
+ipcMain.handle('voice:delete', async (_event, voiceId: string) => {
+  try {
+    const voicesDir = join(StorageManager.appDataPath, 'voices')
+    const filePath = join(voicesDir, voiceId)
+    if (existsSync(filePath)) {
+      const { unlinkSync } = require('fs')
+      unlinkSync(filePath)
+      logger.info('[IPC] voice:delete:', voiceId)
+    }
+    return true
+  } catch (e) {
+    logger.error('[IPC] voice:delete failed:', e)
+    return false
+  }
+})
+
+// --- model:* ---
+import { ModelDownloader, ModelInfo } from './core/ModelDownloader'
+
+const MODEL_LIST: ModelInfo[] = [
+  {
+    name: 'Demucs (htdemucs)',
+    purpose: '人声分离',
+    sizeBytes: 1_500_000_000,
+    url: '{{mirror}}/demucs/htdemucs.th',
+    md5: '',
+    installPath: 'demucs/htdemucs.th'
+  },
+  {
+    name: 'GPT-SoVITS 底模',
+    purpose: 'AI 代唱/声音克隆',
+    sizeBytes: 4_000_000_000,
+    url: '{{mirror}}/gpt-sovits/base_model.pth',
+    md5: '',
+    installPath: 'gpt-sovits/base_model.pth'
+  },
+  {
+    name: 'RVC 底模',
+    purpose: 'AI 跟唱',
+    sizeBytes: 1_500_000_000,
+    url: '{{mirror}}/rvc/base_model.pth',
+    md5: '',
+    installPath: 'rvc/base_model.pth'
+  }
+]
+
+let modelDownloader: ModelDownloader | null = null
+
+ipcMain.handle('model:check', async () => {
+  if (!modelDownloader) modelDownloader = new ModelDownloader()
+  return MODEL_LIST.map(m => ({
+    name: m.name,
+    purpose: m.purpose,
+    sizeBytes: m.sizeBytes,
+    installed: modelDownloader!.isModelInstalled(m)
+  }))
+})
+
+ipcMain.handle('model:start-download', async () => {
+  if (!modelDownloader) modelDownloader = new ModelDownloader()
+  const missing = MODEL_LIST.filter(m => !modelDownloader!.isModelInstalled(m))
+  if (missing.length === 0) {
+    mainWindow?.webContents.send('model:download-done')
+    return true
+  }
+  modelDownloader.enqueue(missing)
+  try {
+    await modelDownloader.startDownload((name, downloaded, total) => {
+      mainWindow?.webContents.send('model:download-progress', { name, downloaded, total })
+    })
+    mainWindow?.webContents.send('model:download-done')
+    return true
+  } catch (e: any) {
+    logger.error('[IPC] model:start-download failed:', e)
+    mainWindow?.webContents.send('model:download-error', e.message || '下载失败')
+    return false
+  }
+})
+
+ipcMain.handle('model:cancel-download', async () => {
+  modelDownloader?.cancel()
+  return true
 })

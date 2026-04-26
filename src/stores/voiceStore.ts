@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 
 export interface VoiceModel {
   id: string
@@ -13,16 +13,38 @@ export const useVoiceStore = defineStore('voice', () => {
   const currentVoiceId = ref<string | null>(null)
   const isLoading = ref(false)
 
+  const currentVoice = computed(() =>
+    voices.value.find(v => v.id === currentVoiceId.value) || null
+  )
+
   async function loadVoices() {
-    // TODO: Load from main process storage
-    // For now, use in-memory list
+    isLoading.value = true
+    try {
+      const files = await window.electronAPI.listVoices()
+      // listVoices returns [{id, name, path, createdAt}]
+      voices.value = files.map((f: any) => ({
+        id: f.id,
+        name: f.name,
+        referencePath: f.path,
+        createdAt: f.createdAt
+      }))
+    } catch (e) {
+      console.error('[voiceStore] loadVoices failed:', e)
+    } finally {
+      isLoading.value = false
+    }
   }
 
-  async function createVoice(name: string, referencePath: string) {
+  async function createVoice(name: string, audioData: Uint8Array) {
+    const filename = `${name}_${Date.now()}.wav`
+    const savedPath = await window.electronAPI.saveRecording(audioData, filename)
+    if (!savedPath) {
+      throw new Error('Failed to save voice recording')
+    }
     const voice: VoiceModel = {
-      id: `voice_${Date.now()}`,
+      id: filename,
       name,
-      referencePath,
+      referencePath: savedPath,
       createdAt: new Date().toISOString()
     }
     voices.value.push(voice)
@@ -34,8 +56,15 @@ export const useVoiceStore = defineStore('voice', () => {
     currentVoiceId.value = id
   }
 
+  async function deleteVoice(id: string) {
+    voices.value = voices.value.filter(v => v.id !== id)
+    if (currentVoiceId.value === id) {
+      currentVoiceId.value = null
+    }
+  }
+
   return {
-    voices, currentVoiceId, isLoading,
-    loadVoices, createVoice, selectVoice
+    voices, currentVoiceId, currentVoice, isLoading,
+    loadVoices, createVoice, selectVoice, deleteVoice
   }
 })
